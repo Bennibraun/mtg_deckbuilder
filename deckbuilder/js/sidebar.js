@@ -13,18 +13,23 @@ const remember = (d, c) => {
   d.info[c.name] = { img: small(c), type: c.type_line, cmc: c.cmc ?? 0, colors: colorsOf(c), any: anyNumber(c), id: c.color_identity.join('').toLowerCase(), roles: c.roles, tags: c.tags };
 };
 const COLORS = { W: 'White', U: 'Blue', B: 'Black', R: 'Red', G: 'Green' };
-// Each grouper returns the groups a card belongs to; a card can have several strategies.
+// Each grouper returns the groups a card belongs to; a card can have several strategies or roles.
 const groupers = {
   type: i => [typeOf(i.type)],
   cost: i => [i.cmc >= 7 ? '7+' : String(i.cmc)],
   color: i => [i.colors.length > 1 ? 'Multicolor' : COLORS[i.colors[0]] || 'Colorless'],
   strategy: i => i.tags?.length ? i.tags : ['No strategy tag'],
+  role: i => /\bLand\b/.test((i.type || '').split(' // ')[0]) ? ['Lands']
+    : (r => r.length ? r : ['Other spells'])(ROLES.filter(([, role]) => (i.roles || []).includes(role)).map(([label]) => label)),
+  owned: (i, n) => shortage(n) ? ['Not enough copies'] : isOwned(n) || i.any ? ['Owned'] : ['Not owned'],
   none: () => ['Cards'],
 };
 const groupOrder = {
   type: [...TYPES, 'Other'],
   cost: ['0', '1', '2', '3', '4', '5', '6', '7+'],
   color: [...Object.values(COLORS), 'Multicolor', 'Colorless'],
+  role: ['Ramp', 'Card draw', 'Removal', 'Board wipes', 'Tutors', 'Other spells', 'Lands'],
+  owned: ['Not owned', 'Not enough copies', 'Owned'],
   none: ['Cards'],
 };
 // strategies are ordered by how many cards they have
@@ -53,11 +58,10 @@ let deckFilter = null;
 function showOnly(label, test, query) {
   deckFilter = deckFilter?.label === label ? null : { label, test, query };
   renderDeck();
-  if (deckFilter) $('deckfilter').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  if (deckFilter) $(currentView === 'browse' ? 'bfilter' : 'deckfilter').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 
-function renderFilter(shown, cmds) {
-  const box = $('deckfilter');
+function renderFilter(box, shown, cmds) {
   box.innerHTML = '';
   if (!deckFilter) return;
   const bar = el('div', 'filterbar');
@@ -124,26 +128,15 @@ function renderDeck() {
   const by = $('dgroup').value, sort = $('dsort').value, groups = {};
   const info = n => ({ cmc: 0, colors: [], ...deck.info[n] });
   const names = deck.cards.filter(n => !deckFilter || (cardData[n] && deckFilter.test(cardData[n])));
-  renderFilter(names.reduce((t, n) => t + qty(deck, n), 0), deckFilter ? cmdrs(deck).filter(n => cardData[n] && deckFilter.test(cardData[n])) : []);
+  renderFilter($('deckfilter'), names.reduce((t, n) => t + qty(deck, n), 0), deckFilter ? cmdrs(deck).filter(n => cardData[n] && deckFilter.test(cardData[n])) : []);
   if (sort !== 'added') names.sort((a, b) => sort === 'cmc' && info(a).cmc - info(b).cmc || a.localeCompare(b));
-  for (const n of names) for (const g of groupers[by](info(n))) (groups[g] ??= []).push(n);
+  for (const n of names) for (const g of groupers[by](info(n), n)) (groups[g] ??= []).push(n);
   $('deck').innerHTML = '';
   for (const t of orderGroups(by, groups)) {
     if (!groups[t]) continue;
     const g = el('div', 'group');
-    const label = by === 'type' ? LABELS[t] || t + 's' : by === 'cost' ? `Mana value ${t}` : t;
-    g.innerHTML = `<h4><span>${label}</span><span>${groups[t].reduce((n, c) => n + qty(deck, c), 0)}</span></h4><ul></ul>`;
-    for (const name of groups[t]) {
-      const i = info(name), buttons = [];
-      if (i.any) buttons.push(['−', 'One fewer', () => { setQty(deck, name, qty(deck, name) - 1); renderDeck(); }], ['+', 'One more', () => { setQty(deck, name, qty(deck, name) + 1); renderDeck(); }]);
-      if (commanders.has(name)) buttons.push(['★', 'Make commander', async () => { const [c] = await lookup([name]); setCommanderOf(deck, c); renderDeck(); loadEdh(); }]);
-      if (deck.commander && !deck.partner && cardData[name] && cardData[deck.commander] && canPair(cardData[deck.commander], cardData[name]))
-        buttons.push(['☆', 'Make second commander (partner / background)', () => { setPartnerOf(deck, cardData[name]); renderDeck(); loadEdh(); }]);
-      buttons.push(['?', 'Which decks does this fit?', async () => { const [c] = await lookup([name]); if (c) fitOne(c); }]);
-      buttons.push(['↓', 'Move to maybeboard', () => { removeFrom(deck, name); deck.maybe.push(name); save(); renderDeck(); }]);
-      buttons.push(['×', 'Remove', () => { removeFrom(deck, name); renderDeck(); }, 'del']);
-      g.querySelector('ul').appendChild(deckRow(name, { buttons }));
-    }
+    g.innerHTML = `<h4><span>${groupLabel(by, t)}</span><span>${groups[t].reduce((n, c) => n + qty(deck, c), 0)}</span></h4><ul></ul>`;
+    for (const name of groups[t]) g.querySelector('ul').appendChild(deckRow(name, { buttons: cardButtons(name) }));
     $('deck').appendChild(g);
   }
   renderMaybe(); renderHistory(); renderDeckList(); renderStats();
@@ -151,7 +144,28 @@ function renderDeck() {
   if (currentView === 'tune') renderTune();
   if (currentView === 'play') renderPlay();
   if (currentView === 'dash') renderDash();
+  if (currentView === 'browse') renderBrowse();
 }
+
+const groupLabel = (by, t) => by === 'type' ? LABELS[t] || t + 's' : by === 'cost' ? `Mana value ${t}` : t;
+
+// [label, title, action, class] for a deck card's buttons; every action re-renders the deck.
+function cardButtons(name) {
+  const buttons = [];
+  if (deck.info[name]?.any) buttons.push(['−', 'One fewer', () => { setQty(deck, name, qty(deck, name) - 1); renderDeck(); }], ['+', 'One more', () => { setQty(deck, name, qty(deck, name) + 1); renderDeck(); }]);
+  if (commanders.has(name)) buttons.push(['★', 'Make commander', async () => { const [c] = await lookup([name]); setCommanderOf(deck, c); renderDeck(); loadEdh(); }]);
+  if (deck.commander && !deck.partner && cardData[name] && cardData[deck.commander] && canPair(cardData[deck.commander], cardData[name]))
+    buttons.push(['☆', 'Make second commander (partner / background)', () => { setPartnerOf(deck, cardData[name]); renderDeck(); loadEdh(); }]);
+  buttons.push(['?', 'Which decks does this fit?', async () => { const [c] = await lookup([name]); if (c) fitOne(c); }]);
+  buttons.push(['↓', 'Move to maybeboard', () => { removeFrom(deck, name); deck.maybe.push(name); save(); renderDeck(); }]);
+  buttons.push(['×', 'Remove', () => { removeFrom(deck, name); renderDeck(); }, 'del']);
+  return buttons;
+}
+
+const maybeButtons = name => [
+  ['↑', 'Move into the deck', async () => { const [c] = await lookup([name]); addTo(deck, c); renderDeck(); }],
+  ['×', 'Remove', () => { deck.maybe = deck.maybe.filter(n => n !== name); save(); renderDeck(); }, 'del'],
+];
 
 function renderMaybe() {
   const box = $('maybebox');
@@ -159,12 +173,7 @@ function renderMaybe() {
   if (!deck.maybe.length) return;
   box.append(el('h3', null, `Maybeboard (${deck.maybe.length})`));
   const ul = el('ul');
-  for (const name of deck.maybe) {
-    ul.appendChild(deckRow(name, { onName: undefined, buttons: [
-      ['↑', 'Move into the deck', async () => { const [c] = await lookup([name]); addTo(deck, c); renderDeck(); }],
-      ['×', 'Remove', () => { deck.maybe = deck.maybe.filter(n => n !== name); save(); renderDeck(); }, 'del'],
-    ] }));
-  }
+  for (const name of deck.maybe) ul.appendChild(deckRow(name, { buttons: maybeButtons(name) }));
   box.append(ul);
 }
 
@@ -174,10 +183,9 @@ function addMaybe(d, c) {
   save(d);
 }
 
-function renderHistory() {
-  const box = $('history');
+function renderHistory(box = $('history')) {
   box.innerHTML = '';
-  $('undo').disabled = !deck.log.length || deck.log.at(-1).op === 'import';
+  $('undo').disabled = $('bundo').disabled = !deck.log.length || deck.log.at(-1).op === 'import';
   const days = {};
   for (const e of deck.log) (days[new Date(e.t).toLocaleDateString('sv')] ??= []).push(e);  // sv formats as YYYY-MM-DD
   for (const day of Object.keys(days).sort().reverse().slice(0, 30)) {
@@ -209,30 +217,33 @@ async function fillDeckInfo() {
 
 // Enter adds the card, Shift+Enter checks which decks it fits. Suggestions: owned cards
 // containing the text, then Scryfall's autocomplete over every card.
-$('quick').onkeydown = async e => {
-  if (e.key !== 'Enter') return;
-  const name = $('quick').value.trim();
-  if (!name) return;
-  const [c] = await lookup([name]);
-  if (!c) { $('quick').style.borderColor = 'var(--bad)'; return; }
-  $('quick').style.borderColor = '';
-  $('quick').value = '';
-  if (e.shiftKey) return fitOne(c);
-  $('status').textContent = addTo(deck, c) ? `added ${c.name}` : `${c.name} is already in the deck`;
-  renderDeck();
-};
+// The sidebar and the deck view each have one of these inputs.
 let quickTimer;
-$('quick').oninput = () => {
-  clearTimeout(quickTimer);
-  const q = $('quick').value.trim();
-  if (q.length < 2) return;
-  quickTimer = setTimeout(async () => {
-    const mine = ownedCards.filter(c => norm(c.name).includes(norm(q))).slice(0, 8).map(c => c.name);
-    const r = await (await fetch('https://api.scryfall.com/cards/autocomplete?q=' + encodeURIComponent(q))).json().catch(() => ({}));
-    if ($('quick').value.trim() !== q) return;
-    $('allnames').replaceChildren(...[...new Set([...mine, ...(r.data || [])])].slice(0, 20).map(n => new Option(n)));
-  }, 150);
-};
+for (const input of [$('quick'), $('bquick')]) {
+  input.onkeydown = async e => {
+    if (e.key !== 'Enter') return;
+    const name = input.value.trim();
+    if (!name) return;
+    const [c] = await lookup([name]);
+    if (!c) { input.style.borderColor = 'var(--bad)'; return; }
+    input.style.borderColor = '';
+    input.value = '';
+    if (e.shiftKey) return fitOne(c);
+    $('status').textContent = addTo(deck, c) ? `added ${c.name}` : `${c.name} is already in the deck`;
+    renderDeck();
+  };
+  input.oninput = () => {
+    clearTimeout(quickTimer);
+    const q = input.value.trim();
+    if (q.length < 2) return;
+    quickTimer = setTimeout(async () => {
+      const mine = ownedCards.filter(c => norm(c.name).includes(norm(q))).slice(0, 8).map(c => c.name);
+      const r = await (await fetch('https://api.scryfall.com/cards/autocomplete?q=' + encodeURIComponent(q))).json().catch(() => ({}));
+      if (input.value.trim() !== q) return;
+      $('allnames').replaceChildren(...[...new Set([...mine, ...(r.data || [])])].slice(0, 20).map(n => new Option(n)));
+    }, 150);
+  };
+}
 addEventListener('keydown', e => {
   if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); $('quick').focus(); }
   if (e.key === 'Escape') $('preview').style.display = 'none';
@@ -254,14 +265,19 @@ function topThemes(d, cards, limit = 10) {
   }).filter(t => t.count >= 3 && t.excess > 1).sort((a, b) => b.excess - a.excess).slice(0, limit);
 }
 
-// Roles come from Scryfall Tagger (see ROLE_TAGS in server.py); [label, role, template count]
-const ROLES = [['Ramp', 'ramp', 10], ['Card draw', 'draw', 10], ['Removal', 'removal', 8], ['Board wipes', 'wipe', 3], ['Tutors', 'tutor', 0]];
+// Roles come from Scryfall Tagger (see ROLE_TAGS in server.py); [label, role, template count, Scryfall search]
+const ROLES = [['Ramp', 'ramp', 10, 'otag:ramp'], ['Card draw', 'draw', 10, 'otag:draw'], ['Removal', 'removal', 8, 'otag:spot-removal'],
+  ['Board wipes', 'wipe', 3, 'otag:sweeper'], ['Tutors', 'tutor', 0, 'otag:tutor']];
 const ROLE_NAMES = { ramp: 'ramp', draw: 'card draw', removal: 'removal', wipe: 'board wipe', tutor: 'tutor' };
 const hasRole = (c, role) => (c.roles || []).includes(role) && !(role === 'ramp' && isLand(c));
 
+// Stats show in the sidebar (when open) and on the deck view.
 function renderStats() {
-  const box = $('stats');
-  if (!$('statsbox').open) return;
+  if ($('statsbox').open) statsInto($('stats'));
+  if (currentView === 'browse' && $('bstatsbox').open) statsInto($('bstats'));
+}
+
+function statsInto(box) {
   const cards = deck.cards.map(n => cardData[n]).filter(Boolean);
   box.innerHTML = '';
   if (cards.length < deck.cards.length) { box.textContent = 'loading...'; return; }
@@ -296,18 +312,25 @@ function renderStats() {
     a.onclick = e => { e.preventDefault(); showOnly(label, test, query); };
     return a;
   };
-  const meter = (label, have, want, test) => {
-    const m = el('div', 'meter' + (have < want ? ' low' : ''));
+  // + searches for more cards like them, within the deck's colors
+  const findMore = (label, query) => {
+    const more = el('button', 'x', '+');
+    more.title = `Find more ${label.toLowerCase()} cards`;
+    more.onclick = () => findStrategy(query);
+    return more;
+  };
+  const meter = (label, have, want, test, query) => {
+    const m = el('div', 'meter more' + (have < want ? ' low' : ''));
     const track = el('span', 'track'), fill = el('i');
     fill.style.width = (want ? Math.min(100, have / want * 100) : have ? 100 : 0) + '%';
     track.append(fill);
-    m.append(filterLink(label, test), track, el('span', null, want ? `${have} / ${want}` : have));
+    m.append(filterLink(label, test, query), track, el('span', null, want ? `${have} / ${want}` : have), findMore(label, query));
     box.append(m);
   };
-  meter('Lands', lands, 37, isLand);
-  for (const [label, role, want] of ROLES) {
+  meter('Lands', lands, 37, isLand, 't:land');
+  for (const [label, role, want, query] of ROLES) {
     const hits = cards.filter(c => hasRole(c, role));
-    meter(label, hits.reduce((s, c) => s + n(c), 0), want, c => hasRole(c, role));
+    meter(label, hits.reduce((s, c) => s + n(c), 0), want, c => hasRole(c, role), query);
   }
 
   // Themes the deck leans into, ranked by how many more cards it has for each than a typical
@@ -317,11 +340,9 @@ function renderStats() {
     box.append(el('h4', null, 'Top strategies'));
     const most = Math.max(...themes.map(t => t.count));
     for (const t of themes) {
-      const row = el('div', 'meter theme'), track = el('span', 'track'), fill = el('i'), more = el('button', 'x', '+');
+      const row = el('div', 'meter theme'), track = el('span', 'track'), fill = el('i'), more = findMore(t.label, t.s.query);
       fill.style.width = t.count / most * 100 + '%';
       track.append(fill);
-      more.title = `Find more ${t.label.toLowerCase()} cards`;
-      more.onclick = () => findStrategy(t.s.query);
       const stat = el('span', null, `${t.count} · ${(t.count / Math.max(t.expected, 0.1)).toFixed(1)}×`);
       stat.title = `${t.count} cards; a typical deck this size has ${t.expected.toFixed(1)}`;
       row.append(filterLink(t.label, c => !isLand(c) && (c.tags || []).includes(t.label), t.s.query), track, stat, more);
@@ -365,4 +386,4 @@ function renderStats() {
   const missing = all.filter(c => !isOwned(c.name)).reduce((s, c) => s + (Number(c.usd) || 0) * n(c), 0);
   box.append(el('h4', null, `Value: $${value.toFixed(0)}`), el('div', 'dim', `$${missing.toFixed(0)} of it in cards you don't own`));
 }
-$('statsbox').ontoggle = async () => { if ($('statsbox').open) { await lookup([...cmdrs(deck), ...deck.cards]); renderStats(); } };
+$('statsbox').ontoggle = $('bstatsbox').ontoggle = async () => { await lookup([...cmdrs(deck), ...deck.cards]); renderStats(); };

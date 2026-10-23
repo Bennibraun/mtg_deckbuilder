@@ -8,7 +8,7 @@
 </head>
 <body>
 <div id="main">
-  <nav id="tabs"><button data-view="deck" class="phone">Deck</button><button data-view="dash">Decks</button><button data-view="search">Search</button><button data-view="fit">Fit check</button><button data-view="tune">Tune deck</button><button data-view="play">Playtest</button><button data-view="coll">Collection</button></nav>
+  <nav id="tabs"><button data-view="deck" class="phone">Deck</button><button data-view="dash">Decks</button><button data-view="browse">Deck view</button><button data-view="search">Search</button><button data-view="fit">Fit check</button><button data-view="tune">Tune deck</button><button data-view="play">Playtest</button><button data-view="coll">Collection</button></nav>
   <div id="alerts"></div>
 
   <section id="v-dash" class="view">
@@ -19,9 +19,28 @@
     <input id="dashq" placeholder="Deck, commander or folder">
     <span class="dim">Sort <select id="dashsort"><option value="changed">last changed</option><option value="name">name</option><option value="size">size</option><option value="value">value</option><option value="missing">cards missing</option><option value="colors">colors</option></select></span>
     <span class="dim">Group <select id="dashgroup"><option value="folder">folder</option><option value="colors">colors</option><option value="none">none</option></select></span>
-    <span style="margin-left:auto"><button id="dashnew">New deck</button> <button id="dashimport">Import</button></span>
+    <span style="margin-left:auto"><button id="dashnew">New deck</button> <button id="dashimport">Import</button> <button id="dashzip" title="Download every deck as a text decklist, in a zip">Back up all</button></span>
   </div>
   <div id="dashdecks"></div>
+  </section>
+
+  <section id="v-browse" class="view">
+  <div id="bhead" class="bhead"></div>
+  <div class="toolbar bbar">
+    <span id="bmode" class="seg"><button data-mode="list">List</button><button data-mode="cards">Cards</button><button data-mode="stacks">Stacks</button></span>
+    <span class="dim">Group <select id="bgroup"><option value="type">type</option><option value="cost">mana value</option><option value="color">color</option><option value="strategy">strategy</option><option value="role">role</option><option value="owned">owned</option><option value="none">none</option></select></span>
+    <span class="dim">Sort <select id="bsort"><option value="cmc">mana value</option><option value="name">name</option><option value="price">price</option><option value="syn">EDHREC synergy</option><option value="added">added</option></select></span>
+    <input id="bq" placeholder="Filter: name, type or rules text">
+    <input id="bquick" list="allnames" placeholder="Add a card (Shift+Enter: fit check)">
+  </div>
+  <div id="bfilter"></div>
+  <div class="blayout">
+    <div><div id="bcards"></div><div id="bmaybe"></div></div>
+    <aside class="bside">
+      <details id="bstatsbox" open><summary>Stats</summary><div id="bstats"></div></details>
+      <details id="bhistbox"><summary>History</summary><div><button id="bundo">Undo last change</button><div id="bhistory"></div></div></details>
+    </aside>
+  </div>
   </section>
 
   <section id="v-search" class="view">
@@ -76,6 +95,7 @@
   <div class="toolbar"><h3 style="margin:0" id="tunetitle"></h3>
     <span class="dim" style="margin-left:auto">Sort by <select id="tunerank"><option value="syn">synergy</option><option value="score">synergy + inclusion</option><option value="inc">inclusion</option><option value="price">price, low to high</option><option value="price-desc">price, high to low</option></select>
     EDHREC theme <select id="theme"></select></span></div>
+  <div class="toolbar"><span class="dim">Role</span><span id="tunerole" class="chipbar"></span></div>
   <div id="tunestatus" class="status"></div>
   <details class="tunebox" data-key="cuts" open><summary>Cut candidates <span class="n" id="cuts-n"></span> <span class="dim">weakest by EDHREC for this commander; cards EDHREC doesn't list come first</span></summary>
     <ul id="cuts"></ul></details>
@@ -116,7 +136,7 @@
   <h3 id="cmdtitle">Commander</h3>
   <div id="cmdbox"></div><button id="findpartner" hidden></button>
   <h3>Deck (<span id="count">0</span>)</h3>
-  <div class="deckopts">Group <select id="dgroup"><option value="type">type</option><option value="cost">mana value</option><option value="color">color</option><option value="strategy">strategy</option><option value="none">none</option></select>
+  <div class="deckopts">Group <select id="dgroup"><option value="type">type</option><option value="cost">mana value</option><option value="color">color</option><option value="strategy">strategy</option><option value="role">role</option><option value="owned">owned</option><option value="none">none</option></select>
   Sort <select id="dsort"><option value="cmc">mana value</option><option value="name">name</option><option value="added">added</option></select></div>
   <div id="deckfilter"></div>
   <div id="deck"></div>
@@ -137,6 +157,11 @@
   <div class="row"><button value="ok">Import</button><button value="cancel">Cancel</button></div>
 </form></dialog>
 
+<dialog id="carddlg"><form method="dialog">
+  <div class="cardinfo"><img id="cdimg" alt=""><div id="cdtext"></div></div>
+  <div class="row"><button value="close">Close</button></div>
+</form></dialog>
+
 <script src="js/core.js"></script>
 <script src="js/edhrec.js"></script>
 <script src="js/decks.js"></script>
@@ -149,6 +174,7 @@
 <script src="js/playtest.js"></script>
 <script src="js/sets.js"></script>
 <script src="js/dashboard.js"></script>
+<script src="js/deckview.js"></script>
 <script src="js/main.js"></script>
 </body>
 </html>

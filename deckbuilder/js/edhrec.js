@@ -42,4 +42,5 @@ async function loadEdh() {
   edhCards = [...new Map(edhCards.map(c => [c.name, c])).values()];
   searchSoon(); renderStats();
   if (currentView === 'tune') renderTune();
+  if (currentView === 'browse') renderBrowse();
 }

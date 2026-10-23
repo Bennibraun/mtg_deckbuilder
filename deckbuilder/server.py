@@ -15,6 +15,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import io
+import zipfile
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
 HERE = pathlib.Path(__file__).parent
@@ -319,6 +321,30 @@ def update_json(path, lock, key, value):
         write_atomic(path, json.dumps(data))
 
 
+def decks_zip():
+    """A zip of every deck as a plain text decklist, in the sections the import dialog reads back."""
+    decks = json.loads(DECKS.read_text()) if DECKS.exists() else {}
+    out, used = io.BytesIO(), set()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, d in sorted(decks.items()):
+            qty = d.get("qty") or {}
+            lines = []
+            cmdrs = [n for n in (d.get("commander"), d.get("partner")) if n]
+            if cmdrs:
+                lines += ["Commander", *(f"1 {n}" for n in cmdrs), ""]
+            lines += ["Deck", *(f"{qty.get(n, 1)} {n}" for n in sorted(d.get("cards", []))), ""]
+            if d.get("maybe"):
+                lines += ["Maybeboard", *(f"1 {n}" for n in d["maybe"]), ""]
+            base = re.sub(r'[\\/:*?"<>|]+', "_", name).strip(" .") or "deck"
+            file, i = base, 2
+            while file.lower() in used:
+                file, i = f"{base} {i}", i + 1
+            used.add(file.lower())
+            folder = re.sub(r'[\\/:*?"<>|]+', "_", d.get("folder") or "").strip(" .")
+            z.writestr(f"{folder}/{file}.txt" if folder else f"{file}.txt", "\n".join(lines))
+    return out.getvalue()
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(HERE), **kwargs)  # not the working directory
@@ -332,6 +358,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.send(200, json.dumps(owned_cards()).encode())
         if self.path == "/decks.json":
             return self.send(200, DECKS.read_bytes() if DECKS.exists() else b"{}")
+        if self.path == "/decks.zip":
+            day = datetime.date.today().isoformat()
+            return self.send(200, decks_zip(), "application/zip", {"Content-Disposition": f'attachment; filename="decks-{day}.zip"'})
         if self.path == "/additions.json":
             return self.send(200, ADDITIONS.read_bytes() if ADDITIONS.exists() else b"{}")
         if self.path == "/state.json":
@@ -371,9 +400,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self.send(502, json.dumps(str(e)).encode())
         self.send(404, b"{}")
 
-    def send(self, code, body):
+    def send(self, code, body, kind="application/json", headers={}):
         self.send_response(code)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", kind)
+        for k, v in headers.items():
+            self.send_header(k, v)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)

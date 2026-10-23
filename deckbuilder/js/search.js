@@ -167,21 +167,25 @@ function cardEl(c, { price } = {}) {
   d.innerHTML = `<img src="${big(small(c))}" loading="lazy">`;
   d.querySelector('img').title = `${c.name} (click to add)`;
   d.onclick = () => { addTo(deck, c); renderDeck(); };
-  // bottom-left badge: EDHREC stats and, when asked for, the price (top right would cover the mana cost)
+  // badges go in a strip under the image, so they never cover the name, mana cost or rules text
+  const cap = el('div', 'cap');
+  if (isOwned(c.name)) cap.append(el('span', 'tag own', 'owned'));
+  const users = decksWith(c.name).filter(x => x !== deck);
+  if (users.length) {
+    const b = el('span', 'tag where', `in ${users.length} deck${users.length > 1 ? 's' : ''}`);
+    b.title = users.map(x => x.name).join('\n') + (isOwned(c.name) ? `\nyou own ${ownedCount(c.name)}` : '');
+    cap.append(b);
+  }
+  // EDHREC stats and, when asked for, the price
   const s = edhStat(c), usd = usdOf(c), parts = [];
   if (s) parts.push(`${s.syn >= 0 ? '+' : ''}${Math.round(s.syn * 100)}% syn · ${pct(s.inc)}`);
   if (price) parts.push(usd ? `$${usd.toFixed(2)}` : 'no price');
   if (parts.length) {
     const b = el('span', 'edh', parts.join(' · '));
     b.title = (s ? 'EDHREC: synergy with your commander, share of its decks running this card' : '') + (usd ? `\nPrice: $${usd.toFixed(2)}` : '');
-    d.appendChild(b);
+    cap.append(b);
   }
-  const users = decksWith(c.name).filter(x => x !== deck);
-  if (users.length) {
-    const b = el('span', 'where', `in ${users.length} deck${users.length > 1 ? 's' : ''}`);
-    b.title = users.map(x => x.name).join('\n') + (isOwned(c.name) ? `\nyou own ${ownedCount(c.name)}` : '');
-    d.appendChild(b);
-  }
+  if (cap.children.length) d.appendChild(cap);
   const acts = el('div', 'acts'), act = (label, fn) => {
     const b = el('button', null, label);
     b.onclick = e => { e.stopPropagation(); fn(); };

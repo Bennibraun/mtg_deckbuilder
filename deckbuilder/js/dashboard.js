@@ -168,3 +168,4 @@ for (const [id, key] of [['dashmode', 'mode'], ['dashsort', 'sort'], ['dashgroup
 $('dashq').oninput = () => renderDash();
 $('dashnew').onclick = () => $('newdeck').click();
 $('dashimport').onclick = () => $('impdeck').click();
+$('dashzip').onclick = () => { location.href = 'decks.zip'; };  // one text decklist per deck, for backups

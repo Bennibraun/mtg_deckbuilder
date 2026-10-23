@@ -1,11 +1,13 @@
 
-// On phones the deck sidebar is its own "Deck" tab.
+// On phones the deck sidebar is its own "Deck" tab. The deck view is full width: it has its own
+// deck switcher, add box, stats and history, so the sidebar hides there.
 const phone = matchMedia('(max-width: 820px)');
 let currentView = 'search';
 function showView(v) {
   if (v === 'deck' && !phone.matches) v = 'search';
   currentView = v;
   document.body.classList.toggle('deckview', v === 'deck');
+  document.body.classList.toggle('wide', v === 'browse');
   localStorage.setItem('view', v);
   for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('on', b.dataset.view === v);
   for (const s of document.querySelectorAll('.view')) s.classList.toggle('on', s.id === 'v-' + v);
@@ -14,6 +16,7 @@ function showView(v) {
   if (v === 'fit' && fitRows.length) renderFit();
   if (v === 'play' && deck) renderPlay();
   if (v === 'dash' && deck) renderDash();
+  if (v === 'browse' && deck) renderBrowse();
 }
 for (const b of document.querySelectorAll('#tabs button')) b.onclick = () => showView(b.dataset.view);
 phone.onchange = () => { if (!phone.matches && currentView === 'deck') showView('search'); };

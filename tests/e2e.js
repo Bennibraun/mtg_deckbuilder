@@ -71,6 +71,8 @@ const today = new Date().toISOString().slice(0, 10);
     await p.click('#deckfilter button:text-is("Find more")');
     await until(async () => /otag:lifegain/.test(await text('#full')), 'strategy search');
     await p.click('#deckfilter button:text-is("Show all")');
+    await p.click('#stats .meter:has(a:text-is("Removal")) button');  // roles search for more too
+    await until(async () => /otag:spot-removal/.test(await text('#full')), 'role search');
     await until(async () => (await p.$$('#deck li')).length > 10, 'filter cleared');
     await p.click('#tabs button[data-view=search]');
     await until(async () => /two-card combos \d/.test(await text('#stats')), 'combo count');
@@ -150,6 +152,48 @@ const today = new Date().toISOString().slice(0, 10);
       return ps.length > 2 && ps.every((x, i) => !i || ps[i - 1] <= x);
     }, 'sorted by price');
     await p.selectOption('#tunerank', 'syn');
+    // role filter: only ramp in the cuts and upgrades
+    await p.click('#tunerole button:has-text("Ramp")');
+    await until(async () => /Ramp\s*\d+\/10/.test(await text('#tunerole .on')), 'ramp chip on');
+    const ramp = await p.evaluate(() => [...document.querySelectorAll('#cuts li .n')].map(n => n.textContent).every(n => cardData[n].roles.includes('ramp')));
+    assert.ok(ramp, 'cuts are all ramp');
+    await until(async () => (await p.$$('#upgrades .card, #upgrades .dim')).length > 0, 'filtered upgrades');
+    await p.click('#tunerole button:text-is("Search all ramp")');
+    await until(async () => /otag:ramp/.test(await text('#full')), 'search all ramp');
+    await p.click('#tabs button[data-view=tune]');
+    await p.click('#tunerole button:text-is("Any")');
+  });
+
+  await step('deck view: modes, grouping, details', async () => {
+    await p.click('#tabs button[data-view=browse]');
+    assert.equal(await p.isVisible('#side'), false);
+    await until(async () => (await p.$$('#bcards .dcard')).length > 10, 'stacks');
+    assert.match(await text('#bhead'), /\/100 cards/);
+    await p.click('#bmode button[data-mode=list]');
+    await until(async () => (await p.$$('#bcards li')).length > 10, 'list rows');
+    assert.match(await text('#bcards'), /Lands\d+/);
+    await p.selectOption('#bgroup', 'role');
+    await until(async () => /Ramp\d+[\s\S]*Lands\d+/.test(await text('#bcards')), 'role groups');
+    await p.fill('#bq', 'sol ring');
+    await until(async () => (await p.$$eval('#bcards li .n', ns => ns.map(n => n.textContent))).join() === 'Sol Ring', 'text filter');
+    await p.click('#bcards li .n');
+    await until(async () => p.isVisible('#carddlg'), 'card details');
+    assert.match(await text('#cdtext'), /Artifact[\s\S]*Ramp/);
+    await p.click('#cdtext .chipbtn:text-is("Ramp")');  // filters the deck view by that role
+    await p.fill('#bq', '');
+    await until(async () => /Ramp: \d+ cards/.test(await text('#bfilter')), 'filter from details');
+    await p.click('#bfilter button:text-is("Show all")');
+    await p.click('#bmode button[data-mode=cards]');
+    await until(async () => (await p.$$('#bcards .dcard .cap')).length > 10, 'card grid');
+    await p.selectOption('#bgroup', 'type');
+    await p.click('#bmode button[data-mode=stacks]');
+    await until(async () => /Value: \$/.test(await text('#bstats')), 'stats');
+    await p.fill('#bquick', 'swords to plowshares');
+    await p.press('#bquick', 'Enter');
+    await until(async () => /Swords to Plowshares/.test(await p.$$eval('#bcards .dcard', cs => cs.map(c => c.title).join())), 'added from deck view');
+    await p.click('#bhistbox summary');
+    await p.click('#bundo');
+    await until(async () => !/Swords to Plowshares/.test(await p.$$eval('#bcards .dcard', cs => cs.map(c => c.title).join())), 'undone');
   });
 
   await step('playtest', async () => {
@@ -194,6 +238,14 @@ const today = new Date().toISOString().slice(0, 10);
     await p.locator('.tile', { hasText: "Gishath, Sun's Avatar" }).locator('button', { hasText: 'Duplicate' }).click();
     await until(async () => (await tiles()).includes("Gishath, Sun's Avatar (copy)"), 'duplicate');
     assert.equal(await p.inputValue('#decks'), "Gishath, Sun's Avatar (copy)");
+    // backup: a zip with one importable decklist per deck
+    const zip = await p.evaluate(async () => {
+      const r = await fetch('decks.zip');
+      return { type: r.headers.get('content-type'), disp: r.headers.get('content-disposition'), text: new TextDecoder('latin1').decode(await r.arrayBuffer()) };
+    });
+    assert.equal(zip.type, 'application/zip');
+    assert.match(zip.disp, /decks-\d{4}-\d\d-\d\d\.zip/);
+    assert.match(zip.text, /Built\/Gishath, Sun's Avatar\.txt/);
   });
 
   await step('phone layout', async () => {
