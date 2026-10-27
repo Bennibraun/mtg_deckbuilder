@@ -8,7 +8,7 @@ app=$here/../deckbuilder
 tmp=$(mktemp -d)
 pid=
 trap '[ -n "$pid" ] && kill $pid 2>/dev/null; rm -rf "$tmp"' EXIT
-cp -r "$app"/{index.html,style.css,server.py,js} "$here/fixtures/Cards.txt" "$tmp"/
+cp -r "$app"/{index.html,style.css,favicon.svg,server.py,js} "$here/fixtures/Cards.txt" "$tmp"/
 [ -e "$app/cards-db-v5.json" ] && ln -s "$app/cards-db-v5.json" "$tmp"/
 [ -d "$app/edhrec-cache" ] && cp -r "$app/edhrec-cache" "$tmp"/
 python3 "$tmp/server.py" 8765 > "$tmp/server.log" 2>&1 &
