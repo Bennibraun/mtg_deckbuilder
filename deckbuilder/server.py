@@ -1,14 +1,23 @@
 #!/usr/bin/env python3
 """Static file server, cached EDHREC proxy (EDHREC sends no CORS headers), and owned-card
 lookup against Scryfall's oracle bulk data, re-downloaded when over a week old, and a
-cached Commander Spellbook proxy for combos."""
+cached Commander Spellbook proxy for combos.
+
+Accounts: users.json holds the logins (admins add users, nobody signs up), sessions.json the
+logged-in browsers, and users/<name>/ each user's decks.json, Cards.txt, additions.json and
+state.json. The first start moves the data from before accounts into the first admin's folder.
+`python server.py passwd NAME [--admin]` sets a password from the command line (and creates
+the account if it doesn't exist), e.g. when the admin password is forgotten."""
 import datetime
 import hashlib
+import hmac
 import gzip
 import http.server
 import json
+import os
 import pathlib
 import re
+import secrets
 import sys
 import threading
 import time
@@ -18,17 +27,22 @@ import urllib.request
 import io
 import zipfile
 
-PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
+PORT = int(sys.argv[1]) if sys.argv[1:2] and sys.argv[1].isdigit() else 8000
 HERE = pathlib.Path(__file__).parent
 DB = HERE / "cards-db-v5.json"  # bump the name when slim() gains fields to force a fresh download
 OLD_DBS = ["cards-db.json", "cards-db-v2.json", "cards-db-v3.json", "cards-db-v4.json"]
-DECKS = HERE / "decks.json"
-COLLECTION = HERE / "Cards.txt"
-ADDITIONS = HERE / "additions.json"
-STATE = HERE / "state.json"
+USER_FILES = ["decks.json", "Cards.txt", "additions.json", "state.json"]  # per user, in users/<name>/
+USERS = HERE / "users.json"
+SESSIONS = HERE / "sessions.json"
+DATA = HERE / "users"
+USERNAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,31}")
+SESSION_AGE = 60 * 86400
+MIN_PASSWORD = 8
+# Files the browser may load; everything else in this folder (other users' data) stays private.
+STATIC = re.compile(r"/(index\.html|style\.css|favicon\.svg|js/[a-z]+\.js)")
 CACHE = HERE / "edhrec-cache"
 EDHREC_PATH = re.compile(r"/edhrec/((?:commanders|cards|average-decks)/[a-z0-9-]+(?:/[a-z0-9-]+)?)")
-decks_lock, state_lock = threading.Lock(), threading.Lock()
+decks_lock, state_lock, auth_lock = threading.Lock(), threading.Lock(), threading.Lock()
 MAX_AGE = 7 * 86400
 HEADERS = {"User-Agent": "deckbuilder/1.0", "Accept": "application/json"}
 # Scryfall Tagger oracle tags (curated by hand, child tags included), from their bulk file:
@@ -215,9 +229,10 @@ def parse_collection(text):
     return counts
 
 
-def owned_cards():
+def owned_cards(home):
     load_db()
-    counts = parse_collection(COLLECTION.read_text() if COLLECTION.exists() else "")
+    collection = home / "Cards.txt"
+    counts = parse_collection(collection.read_text() if collection.exists() else "")
     out = []
     for c in db:
         n = counts.get(c["name"].lower()) or counts.get(c["name"].split(" // ")[0].lower())
@@ -226,15 +241,16 @@ def owned_cards():
     return one_per_name(out)
 
 
-def replace_collection(body):
+def replace_collection(home, body):
     """Save a new Cards.txt and record which cards gained copies since the previous one."""
+    collection = home / "Cards.txt"
     new = parse_collection(body.decode("utf-8", "replace"))
     added = {}
-    if COLLECTION.exists():
-        old = parse_collection(COLLECTION.read_text())
+    if collection.exists():
+        old = parse_collection(collection.read_text())
         added = {name: n - old.get(k, [0, 0])[1] for k, (name, n) in new.items() if n > old.get(k, [0, 0])[1]}
-        write_atomic(ADDITIONS, json.dumps({"date": datetime.date.today().isoformat(), "cards": added}))
-    COLLECTION.write_bytes(body)
+        write_atomic(home / "additions.json", json.dumps({"date": datetime.date.today().isoformat(), "cards": added}))
+    collection.write_bytes(body)
     return added
 
 
@@ -310,10 +326,14 @@ def combos(req):
     return text.encode()
 
 
+def read_json(path):
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
 def update_json(path, lock, key, value):
     """Set (or with value None, delete) one key of a JSON object file."""
     with lock:
-        data = json.loads(path.read_text()) if path.exists() else {}
+        data = read_json(path)
         if value is None:
             data.pop(key, None)
         else:
@@ -321,9 +341,9 @@ def update_json(path, lock, key, value):
         write_atomic(path, json.dumps(data))
 
 
-def decks_zip():
+def decks_zip(home):
     """A zip of every deck as a plain text decklist, in the sections the import dialog reads back."""
-    decks = json.loads(DECKS.read_text()) if DECKS.exists() else {}
+    decks = read_json(home / "decks.json")
     out, used = io.BytesIO(), set()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for name, d in sorted(decks.items()):
@@ -345,6 +365,125 @@ def decks_zip():
     return out.getvalue()
 
 
+# --- accounts ---------------------------------------------------------------------------
+
+class Refused(Exception):
+    """A request that can't be done, with the reason shown to the user."""
+
+
+def hash_password(password, salt=None):
+    salt = salt or secrets.token_hex(16)
+    return salt, hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 300_000).hex()
+
+
+def check_password(user, password):
+    salt, digest = (user["salt"], user["hash"]) if user else ("00" * 16, "")
+    return hmac.compare_digest(hash_password(password, salt)[1], digest) and bool(user)  # hashes even for unknown names
+
+
+def valid_password(password):
+    if not isinstance(password, str) or len(password) < MIN_PASSWORD:
+        raise Refused(f"Passwords need at least {MIN_PASSWORD} characters.")
+    return password
+
+
+def save_user(name, password=None, admin=None):
+    """Create or change an account (call with auth_lock held). The first account ever made is an
+    admin and takes over the decks and collection from before accounts existed."""
+    users = read_json(USERS)
+    first = not users
+    user = users.setdefault(name, {"admin": False, "created": datetime.date.today().isoformat()})
+    if password is not None:
+        user["salt"], user["hash"] = hash_password(password)
+    if admin is not None or first:
+        user["admin"] = admin or first
+    home = DATA / name
+    home.mkdir(parents=True, exist_ok=True)
+    if first:
+        for f in USER_FILES:
+            if (HERE / f).exists():
+                (HERE / f).replace(home / f)
+    write_atomic(USERS, json.dumps(users, indent=1))
+
+
+def setup_accounts():
+    """On the very first start, an admin account (DECKBUILDER_ADMIN, default "admin") with
+    DECKBUILDER_ADMIN_PASSWORD or a random password printed to the log."""
+    with auth_lock:
+        if read_json(USERS):
+            return
+        name = os.environ.get("DECKBUILDER_ADMIN", "admin").lower()
+        password = os.environ.get("DECKBUILDER_ADMIN_PASSWORD") or secrets.token_urlsafe(9)
+        save_user(name, password, admin=True)
+    if not os.environ.get("DECKBUILDER_ADMIN_PASSWORD"):
+        print(f"created admin account {name!r}, password {password!r}: change it after logging in", flush=True)
+
+
+def new_session(name):
+    token = secrets.token_urlsafe(32)
+    with auth_lock:
+        sessions = {t: s for t, s in read_json(SESSIONS).items() if s["expires"] > time.time()}
+        sessions[token] = {"user": name, "expires": time.time() + SESSION_AGE}
+        write_atomic(SESSIONS, json.dumps(sessions))
+    return token
+
+
+def drop_sessions(keep=lambda token, s: False):
+    with auth_lock:
+        write_atomic(SESSIONS, json.dumps({t: s for t, s in read_json(SESSIONS).items() if keep(t, s)}))
+
+
+def session_user(token):
+    """The account name a session cookie belongs to, or None."""
+    s = read_json(SESSIONS).get(token) if token else None
+    if not s or s["expires"] < time.time() or s["user"] not in read_json(USERS):
+        return None
+    return s["user"]
+
+
+def users_list():
+    out = []
+    for name, u in sorted(read_json(USERS).items()):
+        decks = read_json(DATA / name / "decks.json")
+        out.append({"name": name, "admin": u["admin"], "created": u.get("created"), "decks": len(decks),
+                    "collection": (DATA / name / "Cards.txt").exists()})
+    return out
+
+
+def manage_users(me, req):
+    """Admin actions: {"action": "add" | "password" | "admin" | "delete", "name": ..., ...}."""
+    name = str(req.get("name", "")).strip().lower()
+    with auth_lock:
+        users = read_json(USERS)
+        if req["action"] == "add":
+            if not USERNAME.fullmatch(name):
+                raise Refused("User names are up to 32 lowercase letters, digits, dots, dashes or underscores.")
+            if name in users:
+                raise Refused(f"There is already a user called {name}.")
+            save_user(name, valid_password(req.get("password")), bool(req.get("admin")))
+            return
+        if name not in users:
+            raise Refused(f"No user called {name}.")
+        if req["action"] == "password":
+            save_user(name, valid_password(req.get("password")))
+        elif req["action"] == "admin":
+            if name == me:
+                raise Refused("You can't change your own admin rights.")
+            save_user(name, admin=bool(req.get("admin")))
+        elif req["action"] == "delete":
+            if name == me:
+                raise Refused("You can't delete your own account.")
+            del users[name]
+            write_atomic(USERS, json.dumps(users, indent=1))
+            if (DATA / name).exists():  # kept in users/.deleted in case it was a mistake
+                (DATA / ".deleted").mkdir(exist_ok=True)
+                (DATA / name).replace(DATA / ".deleted" / f"{name}-{int(time.time())}")
+        else:
+            raise Refused("Unknown action.")
+    if req["action"] in ("password", "delete"):
+        drop_sessions(lambda t, s: s["user"] != name)  # log them out everywhere
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(HERE), **kwargs)  # not the working directory
@@ -353,47 +492,108 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")  # revalidate so updates show up without a hard reload
         super().end_headers()
 
+    def token(self):
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "session":
+                return v
+        return None
+
+    def cookie(self, token, age):
+        secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" else ""
+        return {"Set-Cookie": f"session={token}; Path=/; Max-Age={age}; HttpOnly; SameSite=Lax{secure}"}
+
     def do_GET(self):
-        if self.path == "/owned.json":
-            return self.send(200, json.dumps(owned_cards()).encode())
-        if self.path == "/decks.json":
-            return self.send(200, DECKS.read_bytes() if DECKS.exists() else b"{}")
-        if self.path == "/decks.zip":
+        path = urllib.parse.urlsplit(self.path).path
+        user = session_user(self.token())
+        if path in ("/", "/index.html"):  # the app, or the login page when logged out
+            return self.send(200, (HERE / ("index.html" if user else "login.html")).read_bytes(), "text/html; charset=utf-8")
+        if path == "/favicon.svg":
+            return super().do_GET()
+        if not user:
+            return self.send(401, b'{"error": "Log in first."}')
+        home = DATA / user
+        if path == "/me.json":
+            return self.send(200, json.dumps({"name": user, "admin": read_json(USERS)[user]["admin"]}).encode())
+        if path == "/users.json":
+            if not read_json(USERS)[user]["admin"]:
+                return self.send(403, b'{"error": "Admins only."}')
+            return self.send(200, json.dumps(users_list()).encode())
+        if path == "/owned.json":
+            return self.send(200, json.dumps(owned_cards(home)).encode())
+        if path in ("/decks.json", "/additions.json", "/state.json"):
+            file = home / path[1:]
+            return self.send(200, file.read_bytes() if file.exists() else b"{}")
+        if path == "/decks.zip":
             day = datetime.date.today().isoformat()
-            return self.send(200, decks_zip(), "application/zip", {"Content-Disposition": f'attachment; filename="decks-{day}.zip"'})
-        if self.path == "/additions.json":
-            return self.send(200, ADDITIONS.read_bytes() if ADDITIONS.exists() else b"{}")
-        if self.path == "/state.json":
-            return self.send(200, STATE.read_bytes() if STATE.exists() else b"{}")
-        if self.path == "/strategies.json":
+            return self.send(200, decks_zip(home), "application/zip", {"Content-Disposition": f'attachment; filename="decks-{day}.zip"'})
+        if path == "/strategies.json":
             return self.send(200, strategies_json())
-        if self.path == "/commanders.json":  # names Scryfall's is:commander matches
+        if path == "/commanders.json":  # names Scryfall's is:commander matches
             load_db()
             return self.send(200, json.dumps([c["name"] for c in db if c["commander"]]).encode())
-        m = EDHREC_PATH.fullmatch(self.path)
-        if not m:
+        if STATIC.fullmatch(path):
             return super().do_GET()
+        m = EDHREC_PATH.fullmatch(path)
+        if not m:
+            return self.send(404, b"{}")
         try:
             self.send(200, edhrec(m.group(1)))
         except Exception as e:
             self.send(502, str(e).encode())
 
     def do_POST(self):
-        body = self.rfile.read(int(self.headers["Content-Length"]))
-        if self.path == "/Cards.txt":  # replace the collection, returns {name: copies gained}
-            return self.send(200, json.dumps(replace_collection(body)).encode())
-        if self.path == "/cards.json":  # database entries for a JSON list of names
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        try:
+            return self.post(urllib.parse.urlsplit(self.path).path, body)
+        except Refused as e:
+            return self.send(400, json.dumps({"error": str(e)}).encode())
+
+    def post(self, path, body):
+        if path == "/login":  # {"name": ..., "password": ...}
+            req = json.loads(body)
+            name = str(req.get("name", "")).strip().lower()
+            if not check_password(read_json(USERS).get(name), str(req.get("password", ""))):
+                time.sleep(1)  # slows down guessing
+                raise Refused("Wrong user name or password.")
+            return self.send(200, b"{}", headers=self.cookie(new_session(name), SESSION_AGE))
+        if path == "/logout":
+            token = self.token()
+            drop_sessions(lambda t, s: t != token)
+            return self.send(200, b"{}", headers=self.cookie("", 0))
+        user = session_user(self.token())
+        if not user:
+            return self.send(401, b'{"error": "Log in first."}')
+        home = DATA / user
+        if path == "/password":  # {"old": ..., "new": ...}; logs out the user's other browsers
+            req = json.loads(body)
+            if not check_password(read_json(USERS)[user], str(req.get("old", ""))):
+                time.sleep(1)
+                raise Refused("Your current password is wrong.")
+            with auth_lock:
+                save_user(user, valid_password(req.get("new")))
+            token = self.token()
+            drop_sessions(lambda t, s: s["user"] != user or t == token)
+            return self.send(200, b"{}")
+        if path == "/users.json":
+            if not read_json(USERS)[user]["admin"]:
+                return self.send(403, b'{"error": "Admins only."}')
+            manage_users(user, json.loads(body))
+            return self.send(200, json.dumps(users_list()).encode())
+        if path == "/Cards.txt":  # replace the collection, returns {name: copies gained}
+            return self.send(200, json.dumps(replace_collection(home, body)).encode())
+        if path == "/cards.json":  # database entries for a JSON list of names
             load_db()
             return self.send(200, json.dumps(find_cards(json.loads(body))).encode())
-        if self.path == "/decks.json":  # {"name": ..., "deck": {...}} saves one deck, "deck": null deletes it
+        if path == "/decks.json":  # {"name": ..., "deck": {...}} saves one deck, "deck": null deletes it
             req = json.loads(body)
-            update_json(DECKS, decks_lock, req["name"], req["deck"])
+            update_json(home / "decks.json", decks_lock, req["name"], req["deck"])
             return self.send(200, b"{}")
-        if self.path == "/state.json":  # {"key": ..., "value": ...} app settings shared across devices
+        if path == "/state.json":  # {"key": ..., "value": ...} the user's settings, shared across their devices
             req = json.loads(body)
-            update_json(STATE, state_lock, req["key"], req["value"])
+            update_json(home / "state.json", state_lock, req["key"], req["value"])
             return self.send(200, b"{}")
-        if self.path == "/combos.json":
+        if path == "/combos.json":
             try:
                 return self.send(200, combos(json.loads(body)))
             except Exception as e:
@@ -410,5 +610,22 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
 
+if sys.argv[1:2] == ["passwd"]:  # python server.py passwd NAME [--admin]
+    import getpass
+    name = sys.argv[2].lower()
+    if not USERNAME.fullmatch(name):
+        sys.exit("User names are up to 32 lowercase letters, digits, dots, dashes or underscores.")
+    password = getpass.getpass(f"New password for {name}: ")
+    try:
+        valid_password(password)
+    except Refused as e:
+        sys.exit(str(e))
+    with auth_lock:
+        save_user(name, password, True if "--admin" in sys.argv else None)
+    drop_sessions(lambda t, s: s["user"] != name)
+    print(f"saved {name}")
+    sys.exit()
+
+setup_accounts()
 load_db()
 http.server.ThreadingHTTPServer(("", PORT), Handler).serve_forever()

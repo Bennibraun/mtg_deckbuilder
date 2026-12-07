@@ -9,7 +9,7 @@
 </head>
 <body>
 <div id="main">
-  <nav id="tabs"><button data-view="deck" class="phone">Deck</button><button data-view="dash">Decks</button><button data-view="browse">Deck view</button><button data-view="search">Search</button><button data-view="fit">Fit check</button><button data-view="tune">Tune deck</button><button data-view="play">Playtest</button><button data-view="coll">Collection</button></nav>
+  <nav id="tabs"><button data-view="deck" class="phone">Deck</button><button data-view="dash">Decks</button><button data-view="browse">Deck view</button><button data-view="search">Search</button><button data-view="fit">Fit check</button><button data-view="tune">Tune deck</button><button data-view="play">Playtest</button><button data-view="coll">Collection</button><div id="acct"><button id="acctbtn" title="Account">&#8230;</button><div id="acctmenu" hidden><div id="acctwho" class="dim"></div><button id="acctpw">Change password</button><button id="acctusers" hidden>Manage users</button><button id="acctlogout">Log out</button></div></div></nav>
   <div id="alerts"></div>
 
   <section id="v-dash" class="view">
@@ -158,6 +158,27 @@
   <div class="row"><button value="ok">Import</button><button value="cancel">Cancel</button></div>
 </form></dialog>
 
+<dialog id="pwdlg"><form id="pwform">
+  <h3 style="margin-top:0">Change password</h3>
+  <div class="formgrid">
+    <label>Current password<input type="password" id="pwold" autocomplete="current-password" required></label>
+    <label>New password<input type="password" id="pwnew" autocomplete="new-password" minlength="8" required></label>
+    <label>New password again<input type="password" id="pwnew2" autocomplete="new-password" minlength="8" required></label>
+  </div>
+  <p id="pwmsg" class="formmsg"></p>
+  <div class="row"><button>Change password</button><button type="button" id="pwcancel">Cancel</button></div>
+</form></dialog>
+
+<dialog id="usersdlg"><form id="userform">
+  <h3 style="margin-top:0">Users</h3>
+  <table id="userlist" class="usertable"></table>
+  <h4>Add a user</h4>
+  <p class="dim">They log in with this name and password and can change the password themselves. Each user has their own decks and collection.</p>
+  <div class="row"><input id="unew" placeholder="User name" autocapitalize="none" required><input id="upw" placeholder="Password (8+ characters)" minlength="8" required><label><input type="checkbox" id="uadmin"> admin</label><button>Add</button></div>
+  <p id="umsg" class="formmsg"></p>
+  <div class="row"><button type="button" id="uclose">Close</button></div>
+</form></dialog>
+
 <dialog id="carddlg"><form method="dialog">
   <div class="cardinfo"><img id="cdimg" alt=""><div id="cdtext"></div></div>
   <div class="row"><button value="close">Close</button></div>
@@ -176,6 +197,7 @@
 <script src="js/sets.js"></script>
 <script src="js/dashboard.js"></script>
 <script src="js/deckview.js"></script>
+<script src="js/account.js"></script>
 <script src="js/main.js"></script>
 </body>
 </html>

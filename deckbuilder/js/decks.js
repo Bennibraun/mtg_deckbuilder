@@ -172,13 +172,6 @@ function uniqueName(base) {
 async function loadDecks() {
   decks = await (await fetch('decks.json')).json();
   Object.values(decks).forEach(upgrade);
-  const old = JSON.parse(localStorage.getItem('deck') || 'null');  // deck saved in the browser before server storage
-  if (old && (old.commander || old.cards?.length)) {
-    const name = uniqueName('My deck');
-    decks[name] = upgrade({ ...old, name });
-    postDeck(name, decks[name]);
-  }
-  localStorage.removeItem('deck');
   if (!Object.keys(decks).length) { decks['Deck 1'] = emptyDeck('Deck 1'); postDeck('Deck 1', decks['Deck 1']); }
   const last = localStorage.getItem('deckName');
   openDeck(decks[last] ? last : Object.keys(decks).sort()[0]);

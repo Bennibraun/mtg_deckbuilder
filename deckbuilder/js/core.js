@@ -1,4 +1,11 @@
 const $ = id => document.getElementById(id);
+// Logged out (session expired, password changed elsewhere, account removed): back to the login page.
+const serverFetch = window.fetch;
+window.fetch = async (...args) => {
+  const r = await serverFetch(...args);
+  if (r.status === 401 && new URL(r.url).origin === location.origin) location.href = './';
+  return r;
+};
 const norm = s => s.toLowerCase().trim();
 const front = name => name.split(' // ')[0];
 const sleep = ms => new Promise(r => setTimeout(r, ms));

@@ -236,9 +236,17 @@ td.num, th.num { text-align: right; }
 .bside details > div { padding: 0 12px 12px; }
 .group h4 { break-after: avoid; }
 /* list: groups flow in columns */
-.blist { columns: 300px; column-gap: 24px; }
+.blist { columns: 340px; column-gap: 24px; }
 .blist .group, .blistcols li { break-inside: avoid; }
-.blistcols { columns: 300px; column-gap: 24px; }
+.blistcols { columns: 340px; column-gap: 24px; }
+/* full names, wrapping onto a second line; the row's buttons take the place of mana cost and
+   price on hover instead of reserving room next to the name */
+.blist li, .blistcols li { align-items: flex-start; }
+.blist li .n, .blistcols li .n { white-space: normal; overflow-wrap: anywhere; }
+.blist li .x, .blistcols li .x { display: none; }
+.blist li:hover .x, .blistcols li:hover .x { display: inline-block; visibility: visible; }
+.blist li:hover .mana, .blist li:hover .price, .blistcols li:hover .mana, .blistcols li:hover .price { display: none; }
+.blist li .dot, .blistcols li .dot { margin-top: 6px; }
 .blist .group { margin-bottom: 12px; }
 .blist .group h4 { margin-top: 0; }
 li .mana { display: inline-flex; justify-content: flex-end; gap: 1px; flex: none; min-width: 64px; }
@@ -296,3 +304,20 @@ h3 .mana .pip, h3 .mana .sym { width: 16px; min-width: 16px; height: 16px; line-
   .cardinfo { flex-direction: column; }
   #cdimg { width: 100%; max-width: 320px; }
 }
+
+/* account menu and dialogs */
+#acct { margin-left: auto; position: relative; display: flex; }
+#acctbtn { color: var(--text); white-space: nowrap; }
+#acctmenu { position: fixed; z-index: 20; min-width: 180px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px; display: flex; flex-direction: column; gap: 2px; box-shadow: 0 8px 24px #0008; }
+#acctmenu[hidden] { display: none; }
+#acctmenu button { border: none; background: none; text-align: left; padding: 7px 10px; border-radius: 6px; color: var(--text); }
+#acctmenu button:hover { background: var(--bg); }
+#acctwho { padding: 4px 10px 6px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.formgrid { display: grid; gap: 10px; min-width: min(320px, 80vw); }
+.formgrid label { display: grid; gap: 4px; color: var(--dim); font-size: 12px; }
+.formmsg { min-height: 1em; font-size: 13px; color: var(--bad); }
+.formmsg.ok { color: var(--own); }
+.usertable { border-collapse: collapse; width: 100%; min-width: min(520px, 80vw); }
+.usertable td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.usertable td:last-child { text-align: right; white-space: nowrap; }
+.usertable .badge { font-size: 11px; color: var(--accent); border: 1px solid var(--accent); border-radius: 4px; padding: 0 4px; margin-left: 6px; }

@@ -7,6 +7,9 @@ deckbuilder/cards-db-v5.json
 deckbuilder/state.json
 deckbuilder/decks.json
 deckbuilder/additions.json
+deckbuilder/users.json
+deckbuilder/sessions.json
+deckbuilder/users/
 deckbuilder/edhrec-cache/
 deckbuilder/*.tmp
 tests/node_modules/

@@ -12,6 +12,7 @@ Commander deckbuilder over your own collection:
 - **Sidebar**: decklist import (Moxfield, Archidekt, MTGA, plain text), add with autocomplete (`/`, Shift+Enter for a fit check), partner / background commanders, quantities for basics, maybeboard, stats (curve, lands/ramp/draw/removal/wipes from Scryfall's role tags, with + to search for more of each, color sources, Game Changers and two-card combos for brackets, value), a per-deck history with undo, and "Copy unowned" for proxies.
 - **Backups**: "Back up all" on the Decks tab downloads a zip with every deck as a text decklist (by folder), in the format Import reads back.
 - **Phones**: the deck sidebar becomes a "Deck" tab.
+- **Accounts**: a login page in front of everything; each user has their own decks, collection and settings. There's no sign-up: admins add users from the account menu (top right), where everyone can also change their password or log out.
 
 Code: `deckbuilder/server.py` (static files, card database, EDHREC and Commander Spellbook proxies with caches), `deckbuilder/index.html` + `style.css`, and `deckbuilder/js/` (plain scripts sharing globals, loaded in order by `index.html`).
 
@@ -19,7 +20,7 @@ Test: `tests/run.sh` serves a copy of the app with a small fixture collection an
 
 ## Deckbuilder hosting (Docker Compose + nginx)
 
-Serves `deckbuilder/` on `127.0.0.1:8000` behind nginx. `Cards.txt`, `decks.json`, `additions.json` (cards gained in the last Cards.txt upload), `state.json` (shared settings such as reviewed sets), `cards-db-v3.json` and the `edhrec-cache/` folder (EDHREC pages refreshed weekly, combos daily) live in the mounted folder and are gitignored, so pulls never touch them.
+Serves `deckbuilder/` on `127.0.0.1:8000` behind nginx. Everything the server writes lives in the mounted folder and is gitignored, so pulls never touch it: `users.json` (accounts, salted PBKDF2 password hashes), `sessions.json` (logged-in browsers), `users/<name>/` with each user's `Cards.txt`, `decks.json`, `additions.json` (cards gained in the last Cards.txt upload) and `state.json` (settings such as reviewed sets), `cards-db-v5.json`, and the shared `edhrec-cache/` folder (EDHREC pages refreshed weekly, combos daily).
 
 1. Clone and add your collection:
    ```bash
@@ -32,18 +33,12 @@ Serves `deckbuilder/` on `127.0.0.1:8000` behind nginx. `Cards.txt`, `decks.json
    cd ~/mtg_deckbuilder/deckbuilder && docker compose up -d
    docker compose logs -f   # first start downloads the card database
    ```
-3. Create a login (prompts for a password):
-   ```bash
-   sudo apt install apache2-utils
-   sudo htpasswd -c /etc/nginx/.htpasswd you
-   ```
+3. Logins: the first start creates an admin account called `admin` (or `$DECKBUILDER_ADMIN`) with a random password printed in the log (or `$DECKBUILDER_ADMIN_PASSWORD`). Any decks and Cards.txt from before accounts existed become theirs. Log in, change the password from the account menu, and add users there. Forgot a password? `docker exec -it deckbuilder python server.py passwd NAME` sets a new one (`--admin` to make them admin).
 4. nginx site at `/etc/nginx/sites-available/deckbuilder`:
    ```nginx
    server {
        listen 80;
        server_name deck.example.com;
-       auth_basic "Deckbuilder";
-       auth_basic_user_file /etc/nginx/.htpasswd;
        client_max_body_size 10m;  # Cards.txt uploads
        location / {
            proxy_pass http://127.0.0.1:8000;
@@ -55,7 +50,7 @@ Serves `deckbuilder/` on `127.0.0.1:8000` behind nginx. `Cards.txt`, `decks.json
    sudo ln -s /etc/nginx/sites-available/deckbuilder /etc/nginx/sites-enabled/
    sudo nginx -t && sudo systemctl reload nginx
    ```
-5. HTTPS, required because basic auth sends the password in plain text over HTTP:
+5. HTTPS, required because the login page sends the password in plain text over HTTP:
    ```bash
    sudo apt install certbot python3-certbot-nginx
    sudo certbot --nginx -d deck.example.com

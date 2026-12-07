@@ -1,9 +1,9 @@
-// Drives the deckbuilder served by run.sh on port 8765. Each step asserts on what the page
+// Drives the deckbuilder served by run.sh on port 8766. Each step asserts on what the page
 // shows; any page error or console error fails the run.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 
-const URL = 'http://127.0.0.1:8765/';
+const URL = 'http://127.0.0.1:8766/';
 const today = new Date().toISOString().slice(0, 10);
 
 (async () => {
@@ -32,8 +32,21 @@ const today = new Date().toISOString().slice(0, 10);
     assert.fail(`timed out waiting for ${typeof what === 'function' ? await what() : what}`);
   };
 
-  await step('load', async () => {
+  await step('login', async () => {
     await p.goto(URL);
+    assert.equal((await p.request.get(URL + 'decks.json')).status(), 401);
+    assert.equal((await p.request.get(URL + 'users.json')).status(), 401);
+    await p.fill('#name', 'tester');
+    await p.fill('#password', 'wrong-password');
+    await p.click('#go');
+    await until(async () => /Wrong/.test(await text('#err')), 'login error');
+    await p.fill('#password', 'test-password');
+    await p.click('#go');
+    await p.waitForSelector('#tabs');
+    errors.length = 0;  // the browser logs the refused login
+  });
+
+  await step('load', async () => {
     await until(async () => /owned cards loaded|matches/.test(await text('#status')), 'collection');
     await until(async () => (await p.$$('#decks option')).length > 0, 'decks');
     // tokens share names with real cards; lookups must return the real one
@@ -248,6 +261,59 @@ const today = new Date().toISOString().slice(0, 10);
     assert.match(zip.text, /Built\/Gishath, Sun's Avatar\.txt/);
   });
 
+  await step('accounts', async () => {
+    // private files are never served, logged in or not
+    for (const f of ['sessions.json', 'users/tester/decks.json', 'users/tester/Cards.txt', 'server.py', 'login.html', 'cards-db-v5.json'])
+      assert.equal((await p.request.get(URL + f)).status(), 404, f);
+    // admin adds a user from the account menu
+    await p.click('#acctbtn');
+    assert.match(await text('#acctwho'), /tester \(admin\)/);
+    await p.click('#acctusers');
+    await p.fill('#unew', 'Alice');
+    await p.fill('#upw', 'short');
+    await p.fill('#upw', 'alice-password');
+    await p.click('#userform button:not([type])');
+    await until(async () => /Added alice/.test(await text('#umsg')), 'user added');
+    assert.match(await text('#userlist'), /alice/);
+    await p.click('#uclose');
+    // alice has her own, empty decks and collection, and no admin menu
+    const ctx2 = await browser.newContext();
+    const a = await ctx2.newPage();
+    a.on('pageerror', e => errors.push('alice: ' + e.message));
+    await a.goto(URL);
+    await a.fill('#name', 'alice');
+    await a.fill('#password', 'alice-password');
+    await a.click('#go');
+    await a.waitForSelector('#tabs');
+    await a.waitForFunction(() => document.querySelectorAll('#decks option').length > 0);
+    assert.deepEqual(await a.evaluate(() => fetch('decks.json').then(r => r.json()).then(Object.keys)), ['Deck 1']);
+    assert.deepEqual(await a.evaluate(() => fetch('owned.json').then(r => r.json())), []);
+    assert.equal(await a.evaluate(() => fetch('users.json').then(r => r.status)), 403);
+    await a.click('#acctbtn');
+    assert.equal(await a.isVisible('#acctusers'), false);
+    // password change: wrong current password refused, then changed
+    await a.click('#acctpw');
+    await a.fill('#pwold', 'nope-nope');
+    await a.fill('#pwnew', 'alice-new-pass');
+    await a.fill('#pwnew2', 'alice-new-pass');
+    await a.click('#pwform button:not([type])');
+    await a.waitForFunction(() => /wrong/.test(document.querySelector('#pwmsg').textContent));
+    await a.fill('#pwold', 'alice-password');
+    await a.click('#pwform button:not([type])');
+    await a.waitForFunction(() => /changed/.test(document.querySelector('#pwmsg').textContent));
+    await a.click('#pwcancel');
+    await a.click('#acctbtn');
+    await a.click('#acctlogout');
+    await a.waitForSelector('#go');
+    await a.fill('#name', 'alice');
+    await a.fill('#password', 'alice-new-pass');
+    await a.click('#go');
+    await a.waitForSelector('#tabs');
+    await ctx2.close();
+    // the admin's decks are untouched
+    assert.ok(await p.evaluate(() => fetch('decks.json').then(r => r.json()).then(d => Object.keys(d).length > 1)));
+  });
+
   await step('phone layout', async () => {
     await p.setViewportSize({ width: 390, height: 844 });
     assert.equal(await p.isVisible('#side'), false);
@@ -260,7 +326,7 @@ const today = new Date().toISOString().slice(0, 10);
     assert.equal(await p.isVisible('#side'), false);
   });
 
-  assert.deepEqual(errors, [], 'page errors');
+  assert.deepEqual(errors, [], 'page errors: ' + JSON.stringify(errors));
   await browser.close();
   console.log('all passed');
 })().catch(e => { console.error('\n' + (e.stack || e)); process.exit(1); });

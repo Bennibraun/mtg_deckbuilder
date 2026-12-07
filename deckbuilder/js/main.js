@@ -9,7 +9,7 @@ function showView(v) {
   document.body.classList.toggle('deckview', v === 'deck');
   document.body.classList.toggle('wide', v === 'browse');
   localStorage.setItem('view', v);
-  for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('on', b.dataset.view === v);
+  for (const b of document.querySelectorAll('#tabs button[data-view]')) b.classList.toggle('on', b.dataset.view === v);
   for (const s of document.querySelectorAll('.view')) s.classList.toggle('on', s.id === 'v-' + v);
   if (v === 'tune' && deck) renderTune();
   if (v === 'coll' && deck) renderShop(false);
@@ -18,7 +18,7 @@ function showView(v) {
   if (v === 'dash' && deck) renderDash();
   if (v === 'browse' && deck) renderBrowse();
 }
-for (const b of document.querySelectorAll('#tabs button')) b.onclick = () => showView(b.dataset.view);
+for (const b of document.querySelectorAll('#tabs button[data-view]')) b.onclick = () => showView(b.dataset.view);
 phone.onchange = () => { if (!phone.matches && currentView === 'deck') showView('search'); };
 
 $('form').oninput = $('querybar').oninput = searchSoon;
